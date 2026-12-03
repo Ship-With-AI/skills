@@ -29,5 +29,7 @@ if (acceptedVersion === undefined) {
   );
   process.exitCode = 1;
 } else {
-  process.stdout.write(`${acceptedVersion}\n`);
+  const [, minor] = acceptedVersion.split('.');
+  const capability = Number(minor) >= 3 ? 'conversation' : 'one-shot';
+  process.stdout.write(`${acceptedVersion}\n${capability}\n`);
 }
