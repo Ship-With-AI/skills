@@ -7,7 +7,12 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const DEFAULT_BIN_PATH = '/Users/alessandro/projects/diff-review/dist/bin/loopnote.mjs';
+// Sibling-checkout convention: the Loopnote CLI repository (`diff-review`) sits next to this
+// repository, so its built binary is `../diff-review/dist/bin/loopnote.mjs` relative to this
+// repository's root. Derived from this test file's own URL rather than written as one
+// machine's absolute path, so the fallback resolves in any checkout (and in CI) instead of
+// silently skipping everywhere but one developer's laptop. `LOOPNOTE_CLI_BIN` overrides it.
+const DEFAULT_BIN_PATH = fileURLToPath(new URL('../../diff-review/dist/bin/loopnote.mjs', import.meta.url));
 const BIN_PATH = process.env.LOOPNOTE_CLI_BIN ?? DEFAULT_BIN_PATH;
 const BIN_EXISTS = existsSync(BIN_PATH);
 
@@ -15,8 +20,8 @@ const SKILL_PATH = fileURLToPath(new URL('../skills/loopnote/SKILL.md', import.m
 const skill = readFileSync(SKILL_PATH, 'utf8');
 
 const SKIP_MESSAGE =
-  `LOOPNOTE_CLI_BIN (or the default ${DEFAULT_BIN_PATH}) does not exist; ` +
-  'build the Loopnote CLI (npm run build:runtime in the diff-review repository) to run these cases.';
+  `No Loopnote CLI at ${BIN_PATH}; set LOOPNOTE_CLI_BIN to a built loopnote.mjs, or build one ` +
+  `at the sibling-checkout default ${DEFAULT_BIN_PATH} (npm run build:runtime in the diff-review checkout).`;
 
 function runHelp(subcommand) {
   return spawnSync(process.execPath, [BIN_PATH, subcommand, '--help'], { encoding: 'utf8' });
