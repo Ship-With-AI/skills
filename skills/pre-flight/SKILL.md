@@ -1,6 +1,6 @@
 ---
 name: pre-flight
-description: Use this skill whenever the user wants to verify a side project is ready for its first real user — after `/autopilot` or `/factory` has reported "shipped" but before sending any DM. Also trigger when the user says "/pre-flight", "is my side project ready", "check before I DM users", "first-user readiness check", "the eval my agents skipped", "did my agent actually ship a product", or "ship/fix/rebuild verdict". Takes the live URL + idea.md + scope.md + one named first-user target as input. Runs four eval questions (Output / Trace / Component / Drift) against the live URL, writes pre-flight.md with pass/fail per question, surfaces the top 3 blockers ordered by impact × effort, and outputs a SHIP / FIX / REBUILD verdict. Companion to /autopilot and /factory — the eval rung the Lead the Machine series never wrote.
+description: Check whether a deployed side project is ready for its first real user before outreach. Use for /pre-flight, first-user readiness, or a SHIP/FIX/REBUILD verdict after /autopilot, /factory, or an MVP kit overlay. Supports email signup and OAuth-only login, including Continue with Google. Evaluates Output, Trace, Component and Drift and writes pre-flight.md with the top blockers.
 ---
 
 # Pre-flight — Is Your Side Project Ready For Its First Real User?
@@ -27,10 +27,10 @@ Do NOT invoke when the user wants to:
 
 ## Input surface
 
-- `/pre-flight` → operate on `cwd` — auto-discover live URL from `package.json` / `.vercel/project.json` / `wrangler.toml` / `.env`
+- `/pre-flight` → operate on `cwd`. Look for a live URL in `fly.toml`, `MVP-PROGRESS.md`, `package.json`, `.vercel/project.json`, `wrangler.toml`, or public deployment settings in `.env`. Never print secrets.
 - `/pre-flight <live-url>` → operate on `cwd` with the URL pre-filled
 
-If `cwd` is not a git repo or has no `idea.md` / `scope.md` from a prior `/autopilot` run, warn and ask whether the user has shipped a project here yet.
+If `cwd` is not a git repo or `idea.md` / `scope.md` is missing, warn the user. An existing app with an MVP overlay is valid; the original export need not contain the idea.
 
 ## Process
 
@@ -38,12 +38,12 @@ If `cwd` is not a git repo or has no `idea.md` / `scope.md` from a prior `/autop
 
 Read, in order, and form an internal picture:
 
-1. `git status` and `git log --oneline --all | head -10` — confirm git repo + find the first commit (where `idea.md` was born — needed for Question 4)
+1. Check `git status` and recent history from the project root.
 2. Read `idea.md` if it exists (current version)
 3. Read `scope.md` if it exists (the feature list)
-4. Use `git show $(git rev-list --max-parents=0 HEAD):idea.md` to get the ORIGINAL `idea.md` from the first commit — needed for drift comparison
+4. Run `node "${SKILL_DIR}/scripts/discover.mjs"` from that root. It returns the oldest commit adding the idea (`git log --diff-filter=A --format=%H -- idea.md | tail -1`), its original text, and Fly and progress URL candidates. If the interview gives a different idea path, rerun with the quoted relative path. Never substitute HEAD or a shallow boundary for missing history. Use the confirmed URL from Q1, not a guessed target.
 5. Read `CLAUDE.md` for existing `## Lessons` section — preserve and append
-6. Check whether `curl`, `jq`, `npx playwright` are available
+6. Check Node 22+ and a trusted Playwright installation with Chromium. No automatic installs. Set `PREFLIGHT_PLAYWRIGHT` to its absolute module entry point if not resolved locally, `PREFLIGHT_CHROMIUM` to an optional browser executable.
 7. Check for any `pre-flight.md` from prior runs — note this is a fresh run vs a re-run
 
 Do not print anything user-facing during this phase.
@@ -76,24 +76,23 @@ Run the four eval questions sequentially. **Each is its own check; do not short-
 
 #### Question 1 — Output: does the URL actually work?
 
-1. Run `bash ${SKILL_DIR}/scripts/probe-output.sh <URL>` to test:
-   - URL returns 2xx with HTML
-   - Each visible CTA on the landing page routes to a 2xx endpoint
-   - If a signup form is found, POST a synthetic email (`pre-flight+$TS@example.com`) and confirm the response includes a user-id or session token (not just a 200)
-2. Capture findings as `pre-flight-trace/q1-output.json`
+1. Run `bash "${SKILL_DIR}/scripts/probe-output.sh" "$URL"`. Check the landing response and CTA routes. For an email signup form, POST a synthetic address and look for a persistence signal, not just HTTP 200.
+2. If the entry offers only **Continue with Google** (or GitHub, Microsoft or Apple) and no email input, use OAuth mode instead. Follow the button to a real 3xx redirect. Require the exact HTTPS provider origin, a nonblank `client_id`, and `redirect_uri` at the app's auth callback or the confirmed Supabase project's `/auth/v1/callback`. For Supabase set `PREFLIGHT_SUPABASE_ORIGIN` to the project's verified public HTTPS origin before running either probe. Never trust a project inferred solely from the redirect.
+3. Read `pre-flight-trace/q1-output.json`. Use trusted Playwright for JS buttons. The HTTP fallback can check links, not prove client-side navigation. Confirm any untested CTA before scoring.
 
-**Pass** = URL + CTAs + signup all return 2xx and persist data
-**Fail** = any 4xx/5xx, any CTA without backing route, any signup that returns 2xx but doesn't persist
+**Pass** = working URL and routes plus persisted email signup or a verified OAuth redirect, as applicable.
+**Fail** = broken route, failed persistence, invalid OAuth redirect, or unresolved evidence.
 
 #### Question 2 — Trace: can one user complete the core flow?
 
-1. Run `bash ${SKILL_DIR}/scripts/probe-trace.sh <URL>` (uses headless Playwright if available, falls back to curl chain)
-2. The trace walks: sign up → confirm email (check inbox API or SMTP catch — if unavailable, flag as manual) → log in → reach first-value moment → trigger second-value moment
-3. Capture screenshots at each step into `pre-flight-trace/screens/`
-4. Capture findings as `pre-flight-trace/q2-trace.json`
+1. Run `bash "${SKILL_DIR}/scripts/probe-trace.sh" "$URL"` from the project root. Email: sign up → confirm email (inbox API or SMTP catch; otherwise manual) → log in → reach first value → trigger second value. Inspect the result, not just the script exit code.
+2. OAuth: do **not** enter provider credentials or wait for email. Without a session, login is **manual** (`login: manual`, `pass: null`, exit 2). Let the user sign in themselves in an isolated browser and observe both value steps. Record only non-sensitive evidence in `q2-trace.json`. Unobserved steps never pass.
+3. For an approved test session, append `--storage-state "$STATE_FILE"` to the trace command. Use a user-owned mode-600 Playwright storageState file outside the repo and trace directory, scoped solely to the approved HTTPS app (loopback for tests). Set `PREFLIGHT_PLAYWRIGHT` to a trusted absolute module entry point **outside the app**. Never use a daily profile. Set `PREFLIGHT_SIGNED_IN` to a unique signed-in selector if the page lacks Sign out/Log out.
+4. Supply `PREFLIGHT_FLOW` as two approved JSON pairs of click selector and newly visible outcome selector, for example `[["#open-example","#preview"],["#show-details","#details"]]`. Use real, safe first- and second-value actions for this app. No flow means manual completion, not a pass. Never authorize a purchase or send a message as a probe.
+5. Read `pre-flight-trace/q2-trace.json` and timed screenshots in `pre-flight-trace/screens/`. Exit 0 means the scripted portion passed, 1 means failure, 2 requires manual verification (including when Playwright is absent). Inspect all required steps before Q2 passes. If still unverified, record the gap and continue Q3 and Q4.
 
 **Pass** = the trace completes end-to-end without dev-knowledge gaps
-**Fail** = any step requires the user to know something a stranger wouldn't, OR any step 404s, OR the verification email never arrives within 60 seconds
+**Fail** = any step requires the user to know something a stranger wouldn't, OR any step 404s, OR a required verification email never arrives within 60 seconds
 
 #### Question 3 — Component: does each promise resolve to working code?
 
@@ -110,7 +109,7 @@ Run the four eval questions sequentially. **Each is its own check; do not short-
 
 #### Question 4 — Drift: are you still shipping the original idea?
 
-1. Compare the ORIGINAL `idea.md` (from the first commit) to the live product's landing page + reality.
+1. Compare the ORIGINAL idea returned by discovery (the commit that **added** the file) to the live product’s landing page + reality. Record the commit. If the baseline cannot be established, report missing evidence, not a drift pass.
 2. Score drift on three dimensions:
    - **User drift** — has the target user changed? (e.g., "podcasters" → "content creators" → "solopreneurs")
    - **Job drift** — has the job-to-be-done changed? (e.g., "extract show notes" → "manage workflows")
@@ -163,6 +162,7 @@ See `${SKILL_DIR}/assets/pre-flight-template.md` for the canonical report format
 5. **No auto-fixing the blockers.** Pre-flight is a diagnostic skill, not a remediation skill. The verdict is information; the human runs the fix.
 6. **No silent drift verdicts.** If Question 4 fails because the product drifted, the report must NAME the dimension (user / job / outcome) and quote the before / after. Drift is the slowest failure mode; vague is the wrong response.
 7. **No skipping the trace screenshots.** Question 2's screenshots are the most-cited artifact when readers reply to the post with their own pre-flight reports. Always save them to `pre-flight-trace/screens/`.
+8. **No fake OAuth success.** A redirect is not login. Never post an email for OAuth-only apps, count manual or expired state as success, or copy cookies, tokens, state files or private screenshots into reports, commits or chat. Keep trace artifacts private and outside version control.
 
 ## What "done" looks like
 
@@ -176,7 +176,7 @@ The skill completed successfully when:
 The user should now be able to:
 
 - Decide in <30 seconds whether to DM users today, fix and re-run pre-flight tomorrow, or rebuild based on drift
-- Send the trace screenshots back to a beta-tester or first-user when soliciting feedback ("here's what the flow looks like — did you hit any of these?")
+- Review and redact screenshots locally before deciding whether any can be shared.
 - Re-run `/pre-flight` after a fix cycle to confirm the blockers cleared
 - Compound the skill's value over time as `CLAUDE.md ## Lessons` accumulates project-specific failure modes
 
